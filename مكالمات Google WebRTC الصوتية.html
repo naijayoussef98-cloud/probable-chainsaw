@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>مكالمات Google WebRTC الصوتية</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0; padding: 16px; background: #0f172a; color: #f8fafc;
+      display: flex; justify-content: center; align-items: flex-start; min-height: 100vh;
+    }
+    .card {
+      width: 100%; max-width: 420px; background: #1e293b; border-radius: 16px;
+      padding: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+    }
+    h2 { margin: 0 0 14px; font-size: 20px; text-align: center; color: #38bdf8; }
+    .id-box {
+      background: #0f172a; border: 1px solid #0284c7; border-radius: 10px;
+      padding: 12px; margin-bottom: 12px; text-align: center;
+      font-size: 16px; font-weight: 700; color: #38bdf8;
+    }
+    .status {
+      background: #0f172a; border: 1px solid #334155; border-radius: 10px;
+      padding: 12px; margin-bottom: 14px; font-size: 14px; line-height: 1.5;
+      min-height: 46px; color: #e2e8f0;
+    }
+    .meter-wrap {
+      background: #0f172a; border-radius: 8px; height: 14px; overflow: hidden;
+      margin-bottom: 16px; border: 1px solid #334155;
+    }
+    .meter-bar {
+      height: 100%; width: 0%; background: #22c55e; transition: width 0.1s linear;
+    }
+    .row { display: flex; gap: 8px; margin-bottom: 10px; }
+    button {
+      flex: 1; padding: 14px; border: none; border-radius: 10px; font-size: 15px;
+      font-weight: 600; cursor: pointer; color: #fff;
+    }
+    button:active { opacity: 0.85; }
+    .btn-success { background: #16a34a; width: 100%; margin-bottom: 10px; }
+    .btn-primary { background: #0284c7; width: 100%; }
+    .btn-warn { background: #d97706; }
+    .btn-danger { background: #dc2626; }
+    hr { border: none; border-top: 1px solid #334155; margin: 16px 0; }
+    label { display: block; font-size: 13px; color: #94a3b8; margin-bottom: 6px; }
+    input {
+      width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #475569;
+      background: #0f172a; color: #fff; font-size: 15px; margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>ميكروفون Google WebRTC</h2>
+
+    <div id="myIdBox" class="id-box">معرفك: جاري التحميل...</div>
+    <div id="statusBox" class="status">الحالة: جاهز. اضغط على اتصال بالميكروفون للبدء فوراً.</div>
+
+    <div class="meter-wrap">
+      <div id="meterBar" class="meter-bar"></div>
+    </div>
+
+    <button class="btn-success" onclick="connectMicNow()">اتصال بالميكروفون</button>
+
+    <div class="row">
+      <button id="muteBtn" class="btn-warn" onclick="toggleMute()">كتم</button>
+      <button class="btn-danger" onclick="stopAll()">إيقاف</button>
+    </div>
+
+    <hr>
+
+    <label for="targetIdInput">للاتصال بطرف آخر (اختياري):</label>
+    <input id="targetIdInput" type="text" placeholder="اكتب معرف الشخص الآخر">
+    <button class="btn-primary" onclick="callPeer()">اتصال صوتي بالطرف الآخر</button>
+
+    <audio id="remoteAudio" autoplay playsinline></audio>
+  </div>
+
+  <script>
+    let peer = null;
+    let currentCall = null;
+    let localStream = null;
+    let audioCtx = null;
+    let meterTimer = null;
+    let isMuted = false;
+
+    const params = new URLSearchParams(window.location.search);
+    const myId = params.get("id") || ("user" + Math.floor(1000 + Math.random() * 9000));
+
+    const myIdBox = document.getElementById("myIdBox");
+    const statusBox = document.getElementById("statusBox");
+    const meterBar = document.getElementById("meterBar");
+    const muteBtn = document.getElementById("muteBtn");
+    const targetIdInput = document.getElementById("targetIdInput");
+
+    if (params.get("call")) {
+      targetIdInput.value = params.get("call");
+    }
+
+    function setStatus(msg) {
+      statusBox.textContent = "الحالة: " + msg;
+      console.log("STATUS:" + msg);
+    }
+
+    function autoInitPeer() {
+      myIdBox.textContent = "معرفك: " + myId;
+      peer = new Peer(myId, {
+        config: {
+          iceServers: [
+            { urls: "stun:stun.l.google.com:19302" },
+            { urls: "stun:stun1.l.google.com:19302" }
+          ]
+        }
+      });
+
+      peer.on("open", (id) => {
+        myIdBox.textContent = "معرفك جاهز: " + id;
+        console.log("MY_ID:" + id);
+      });
+
+      peer.on("call", async (call) => {
+        try {
+          const stream = await openMicStream();
+          currentCall = call;
+          call.answer(stream);
+          setStatus("مكالمة واردة من: " + call.peer);
+          bindCallEvents(call);
+        } catch (err) {
+          setStatus("تعذر الرد: " + err.message);
+        }
+      });
+
+      peer.on("error", (err) => {
+        setStatus("تنبيه الشبكة: " + err.type);
+      });
+    }
+
+    async function openMicStream() {
+      if (localStream) return localStream;
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        });
+      } catch (e1) {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: true
+        });
+      }
+      startMeter(localStream);
+      return localStream;
+    }
+
+    async function connectMicNow() {
+      setStatus("جاري الاتصال بالميكروفون...");
+      try {
+        await openMicStream();
+        isMuted = false;
+        muteBtn.textContent = "كتم";
+        setStatus("متصل بالميكروفون الآن (مع إزالة الضوضاء والصدى)");
+      } catch (err) {
+        setStatus("تعذر فتح الميكروفون: " + err.name + " - " + err.message);
+      }
+    }
+
+    async function callPeer(customTarget) {
+      if (!peer) { setStatus("الشبكة غير جاهزة بعد."); return; }
+      const targetId = (customTarget || targetIdInput.value).trim();
+      if (!targetId) { setStatus("اكتب معرف الطرف الآخر أولاً."); return; }
+
+      try {
+        const stream = await openMicStream();
+        setStatus("جاري الاتصال بـ " + targetId + "...");
+        const call = peer.call(targetId, stream);
+        currentCall = call;
+        bindCallEvents(call);
+      } catch (err) {
+        setStatus("تعذر فتح الميكروفون: " + err.message);
+      }
+    }
+
+    function bindCallEvents(call) {
+      call.on("stream", (remoteStream) => {
+        const audio = document.getElementById("remoteAudio");
+        audio.srcObject = remoteStream;
+        audio.play().catch(() => {});
+        setStatus("متصل صوتياً الآن مع: " + call.peer);
+      });
+      call.on("close", () => {
+        setStatus("انتهت المكالمة.");
+      });
+    }
+
+    function startMeter(stream) {
+      stopMeter();
+      try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContextClass();
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        meterTimer = setInterval(() => {
+          if (isMuted) {
+            meterBar.style.width = "0%";
+            console.log("LEVEL:0");
+            return;
+          }
+          analyser.getByteFrequencyData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) sum += data[i];
+          const pct = Math.min(100, Math.round((sum / data.length) * 1.6));
+          meterBar.style.width = pct + "%";
+          console.log("LEVEL:" + pct);
+        }, 150);
+      } catch (e) {}
+    }
+
+    function stopMeter() {
+      if (meterTimer) { clearInterval(meterTimer); meterTimer = null; }
+      if (audioCtx) { audioCtx.close().catch(() => {}); audioCtx = null; }
+      meterBar.style.width = "0%";
+      console.log("LEVEL:0");
+    }
+
+    function toggleMute() {
+      if (!localStream) return;
+      isMuted = !isMuted;
+      localStream.getAudioTracks().forEach(t => t.enabled = !isMuted);
+      muteBtn.textContent = isMuted ? "إلغاء الكتم" : "كتم";
+      setStatus(isMuted ? "الميكروفون مكتوم" : "متصل بالميكروفون الآن");
+    }
+
+    function stopAll() {
+      if (currentCall) { currentCall.close(); currentCall = null; }
+      stopMeter();
+      if (localStream) {
+        localStream.getTracks().forEach(t => t.stop());
+        localStream = null;
+      }
+      isMuted = false;
+      muteBtn.textContent = "كتم";
+      setStatus("تم إيقاف الميكروفون.");
+    }
+
+    autoInitPeer();
+  </script>
+</body>
+</html>
