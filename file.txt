@@ -1,0 +1,5 @@
+{
+  "version": 5.0,
+  "url": "https://github.com/naijayoussef98-cloud/probable-chainsaw/releases/download/v5.0/SocialFlow_5.0.apk",
+  "notes": "الإصدار 5.0: نظام المجموعات الكامل، إخفاء روابط الخادم، وترجمة جميع اللغات."
+}
